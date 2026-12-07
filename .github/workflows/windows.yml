@@ -1,0 +1,44 @@
+name: Sestavení pro Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Testy jádra (hledání, stemmer, šifrování)
+        run: cargo test -p posta-core --release
+
+      - name: Sestavení instalátoru
+        working-directory: app
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+
+      - name: Uložit instalátor
+        uses: actions/upload-artifact@v4
+        with:
+          name: Even-Better-Mail-Windows
+          path: target/release/bundle/nsis/*.exe
+
+      - name: Zveřejnit jako vydání (prototyp)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.${{ github.run_number }}
+          name: Even Better Mail 0.1.${{ github.run_number }} (prototyp)
+          prerelease: true
+          files: target/release/bundle/nsis/*.exe

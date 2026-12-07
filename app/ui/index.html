@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Even Better Mail</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="logo"></span>Even Better Mail</div>
+    <div class="searchbox">
+      <input id="q" type="search" autocomplete="off" spellcheck="false"
+             placeholder="Hledat v poště, např.  smlouva from:novak has:attachment   ( / )">
+      <button id="helpBtn" class="ghost" title="Nápověda k hledání a klávesám (?)">?</button>
+    </div>
+    <button id="syncBtn" class="sync" title="Synchronizovat teď"></button>
+    <button id="settingsBtn" class="ghost" title="Nastavení účtu">Účet</button>
+  </header>
+
+  <div class="layout">
+    <nav class="side" id="side"></nav>
+    <section class="list">
+      <div class="listhead" id="listhead"></div>
+      <div class="rows" id="rows" tabindex="-1"></div>
+    </section>
+    <section class="reader" id="reader"><div class="empty">Vyberte zprávu (klávesy j / k, Enter).</div></section>
+  </div>
+
+  <div class="overlay hidden" id="setup">
+    <div class="card">
+      <h2>Připojení ke schránce Microsoft 365</h2>
+      <p class="muted">Zadejte dva identifikátory, které vám pošle správce Microsoft 365 kanceláře.
+        Přihlásíte se v prohlížeči obvyklým způsobem; aplikace heslo nevidí. Prototyp poštu jen čte.</p>
+      <label>ID aplikace (klienta)<input id="clientId" spellcheck="false" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
+      <label>ID adresáře (tenantu)<input id="tenantId" spellcheck="false" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
+      <div class="msg" id="setupMsg"></div>
+      <div class="buttons">
+        <button id="signInBtn" class="primary">Uložit a přihlásit se</button>
+        <button id="demoBtn">Vyzkoušet na ukázkových datech</button>
+      </div>
+      <div class="buttons secondary" id="accountButtons">
+        <button id="leaveDemoBtn">Ukončit ukázku</button>
+        <button id="signOutBtn">Odhlásit se</button>
+        <button id="wipeBtn" class="danger">Smazat místní data</button>
+        <button id="closeSetupBtn" class="ghost">Zavřít</button>
+      </div>
+      <p class="muted small" id="accountInfo"></p>
+    </div>
+  </div>
+
+  <div class="overlay hidden" id="help">
+    <div class="card wide">
+      <h2>Hledání</h2>
+      <p class="muted">Slova se hledají ve všech tvarech a bez ohledu na diakritiku („smlouva“ najde i „smlouvě“). Části čísel (např. 0117) najdou i spisové značky a čísla faktur. Koš a spam se prohledávají jen s <code>in:anywhere</code>.</p>
+      <table>
+        <tr><th>Zápis</th><th>Příklad</th><th>Význam</th></tr>
+        <tr><td>from: / od:</td><td><code>from:novak</code></td><td>odesílatel (jméno nebo adresa)</td></tr>
+        <tr><td>to: / komu:, cc:</td><td><code>to:soud</code></td><td>adresát, kopie</td></tr>
+        <tr><td>subject: / předmět:</td><td><code>subject:(výzva úhrada)</code></td><td>slova v předmětu</td></tr>
+        <tr><td>label: / štítek:</td><td><code>label:"Čeká na odpověď"</code></td><td>kategorie Outlooku (i vnořené)</td></tr>
+        <tr><td>in: / ve:</td><td><code>in:archive</code>, <code>in:sent</code>, <code>in:soud</code></td><td>složka; <code>in:anywhere</code> = včetně koše</td></tr>
+        <tr><td>is:</td><td><code>is:unread</code>, <code>is:starred</code></td><td>nepřečtené, s příznakem</td></tr>
+        <tr><td>has: / filename:</td><td><code>has:attachment filename:pdf</code></td><td>přílohy a jejich názvy</td></tr>
+        <tr><td>after: / before:</td><td><code>after:2026/01/01</code>, <code>po:1.1.2026</code></td><td>datum</td></tr>
+        <tr><td>newer_than: / older_than:</td><td><code>newer_than:30d</code></td><td>stáří (d, w, m, y)</td></tr>
+        <tr><td>"…"</td><td><code>"kupní smlouva"</code></td><td>přesná fráze</td></tr>
+        <tr><td>OR, -, ( )</td><td><code>nájem OR pacht -Brno</code></td><td>nebo, kromě, závorky</td></tr>
+        <tr><td>*</td><td><code>smlouv*</code></td><td>začátek slova</td></tr>
+      </table>
+      <h2>Klávesy</h2>
+      <table>
+        <tr><td><kbd>/</kbd></td><td>hledat</td><td><kbd>j</kbd> / <kbd>k</kbd></td><td>další / předchozí</td></tr>
+        <tr><td><kbd>Enter</kbd></td><td>otevřít</td><td><kbd>u</kbd></td><td>zpět na seznam</td></tr>
+        <tr><td><kbd>g</kbd> <kbd>i</kbd></td><td>Doručená pošta</td><td><kbd>g</kbd> <kbd>s</kbd></td><td>s příznakem</td></tr>
+        <tr><td><kbd>g</kbd> <kbd>t</kbd></td><td>Odeslaná pošta</td><td><kbd>g</kbd> <kbd>a</kbd></td><td>všechna pošta</td></tr>
+        <tr><td><kbd>Esc</kbd></td><td>zavřít / opustit hledání</td><td><kbd>?</kbd></td><td>tato nápověda</td></tr>
+      </table>
+      <div class="buttons"><button id="closeHelpBtn" class="primary">Zavřít</button></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
