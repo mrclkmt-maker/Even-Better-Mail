@@ -100,6 +100,23 @@ impl Graph {
         })
     }
 
+    pub fn post(&self, url: &str, body: &Value) -> Result<Value> {
+        self.send(&|t| self.http.post(url).bearer_auth(t).json(body))
+    }
+
+    /// EntryID zprávy pro klasický Outlook (šestnáctkově) z neměnného ID Graphu.
+    /// Stačí stávající oprávnění User.Read.
+    pub fn outlook_entry_id(&self, graph_id: &str) -> Result<String> {
+        let v = self.post(
+            &format!("{BASE}/me/translateExchangeIds"),
+            &json!({"inputIds": [graph_id], "sourceIdType": "restImmutableEntryId", "targetIdType": "entryId"}),
+        )?;
+        let t = v["value"][0]["targetId"]
+            .as_str()
+            .ok_or_else(|| anyhow!("Microsoft 365 nevrátil identifikátor zprávy pro Outlook"))?;
+        entry_id_hex(t)
+    }
+
     pub fn me(&self) -> Result<(String, String)> {
         let v = self.get(&format!("{BASE}/me?$select=displayName,mail,userPrincipalName"), "")?;
         let name = v["displayName"].as_str().unwrap_or("").to_string();
@@ -349,6 +366,35 @@ fn decode_entities(s: &str) -> String {
     out
 }
 
+/// Binární ID z translateExchangeIds na šestnáctkový zápis Outlooku.
+/// Formát: base64 bezpečné pro URL (`-` místo `+`, `_` místo `/`), bez `=`
+/// a s číslicí na konci, kolik znaků `=` bylo odebráno.
+pub fn entry_id_hex(s: &str) -> Result<String> {
+    use base64::Engine;
+    let s = s.trim();
+    let std_alphabet = |t: &str| -> String { t.chars().map(|c| match c { '-' => '+', '_' => '/', c => c }).collect() };
+    let mut candidates = Vec::new();
+    if let Some(last) = s.chars().last().and_then(|c| c.to_digit(10)) {
+        let body = &s[..s.len() - 1];
+        if last <= 2 && (body.len() + last as usize).is_multiple_of(4) {
+            candidates.push(format!("{}{}", std_alphabet(body), "=".repeat(last as usize)));
+        }
+    }
+    let mut plain = std_alphabet(s.trim_end_matches('='));
+    while plain.len() % 4 != 0 {
+        plain.push('=');
+    }
+    candidates.push(plain);
+    for c in candidates {
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(c.as_bytes()) {
+            if !bytes.is_empty() {
+                return Ok(hex::encode_upper(bytes));
+            }
+        }
+    }
+    bail!("neplatný identifikátor zprávy pro Outlook")
+}
+
 /// Zpráva z odpovědi Graphu; `Err(id)` = zpráva byla ze složky odebrána.
 pub fn parse_message(v: &Value, folder_id: &str) -> Option<std::result::Result<MessageIn, String>> {
     let id = v["id"].as_str()?.to_string();
@@ -387,6 +433,19 @@ pub fn parse_message(v: &Value, folder_id: &str) -> Option<std::result::Result<M
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entryid_z_graphu() {
+        // bajty 00 01 FE FF 10 → base64 „AAH+/xA=“ → podle Graphu „AAH-_xA1“
+        assert_eq!(entry_id_hex("AAH-_xA1").unwrap(), "0001FEFF10");
+        // bez koncové číslice (jiný zápis) i se znaky „=“
+        assert_eq!(entry_id_hex("AAH-_xA=").unwrap(), "0001FEFF10");
+        assert_eq!(entry_id_hex("AAH-_xA").unwrap(), "0001FEFF10");
+        // bez výplně (číslice 0) a se dvěma odebranými „=“ (číslice 2)
+        assert_eq!(entry_id_hex("AAEC0").unwrap(), "000102");
+        assert_eq!(entry_id_hex("AAECAw2").unwrap(), "00010203");
+        assert!(entry_id_hex("").is_err());
+    }
 
     #[test]
     fn html_na_text() {

@@ -153,6 +153,24 @@ pub struct MessageFull {
     pub source: String,
 }
 
+/// Měnitelný stav zprávy z Outlooku (přečtení, příznak, kategorie, důležitost).
+#[derive(Debug, Clone, Default)]
+pub struct LocalState {
+    pub graph_id: String,
+    pub is_read: bool,
+    pub flagged: bool,
+    pub importance: String,
+    pub categories: Vec<String>,
+    pub ver: String,
+}
+
+/// Zdroj „Outlook v tomto počítači“: schránka nebo datový soubor PST.
+pub fn is_local_source(source: &str) -> bool {
+    source == "outlook" || source.starts_with("pst:")
+}
+
+const LOCAL_SQL: &str = "(source='outlook' OR source LIKE 'pst:%')";
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS folders(
@@ -287,7 +305,19 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;")?;
         conn.execute_batch(SCHEMA).context("nelze vytvořit tabulky (chybí FTS5?)")?;
+        Self::add_column(&conn, "messages", "ver", "TEXT")?;
+        Self::add_column(&conn, "folders", "store_id", "TEXT")?;
         Ok(Store { conn })
+    }
+
+    /// Doplní sloupec do tabulky z dřívější verze aplikace.
+    fn add_column(conn: &Connection, table: &str, column: &str, ty: &str) -> Result<()> {
+        let mut st = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let names = st.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if !names.iter().any(|n| n == column) {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"))?;
+        }
+        Ok(())
     }
 
     // ---------- meta a tajné hodnoty (jsou v šifrované databázi) ----------
@@ -719,6 +749,178 @@ impl Store {
             None => vec![id],
         };
         ids.into_iter().map(|i| self.hit(i, 0.0, 1, &[], &[])).collect()
+    }
+
+    // ---------- pošta z Outlooku v tomto počítači ----------
+
+    pub fn local_folder_ids(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(&format!("SELECT id FROM folders WHERE {LOCAL_SQL}"))?;
+        let v = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(v)
+    }
+
+    pub fn set_folder_store(&self, folder_id: &str, store_id: &str) -> Result<()> {
+        self.conn.execute("UPDATE folders SET store_id=?2 WHERE id=?1", params![folder_id, store_id])?;
+        Ok(())
+    }
+
+    /// Zprávy ve složce: ID → otisk stavu.
+    pub fn versions_in_folder(&self, folder_id: &str) -> Result<HashMap<String, String>> {
+        let mut st = self.conn.prepare("SELECT graph_id, COALESCE(ver,'') FROM messages WHERE folder_id=?1")?;
+        let v = st
+            .query_map([folder_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        Ok(v)
+    }
+
+    pub fn has_message(&self, graph_id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT 1 FROM messages WHERE graph_id=?1", [graph_id], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    pub fn set_versions(&mut self, v: &[(String, String)]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (gid, ver) in v {
+            tx.execute("UPDATE messages SET ver=?2 WHERE graph_id=?1", params![gid, ver])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Zpráva přesunutá do jiné složky beze změny ID.
+    pub fn move_message(&self, graph_id: &str, folder_id: &str) -> Result<()> {
+        self.conn.execute("UPDATE messages SET folder_id=?2 WHERE graph_id=?1", params![graph_id, folder_id])?;
+        Ok(())
+    }
+
+    /// Změna stavu zpráv (přečtení, příznak, kategorie) bez přepsání textu a adres.
+    pub fn update_states(&mut self, v: &[LocalState]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for s in v {
+            let cats = s.categories.join(&SEP.to_string());
+            let cat_norm = if s.categories.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "{SEP}{}{SEP}",
+                    s.categories.iter().map(|c| label_norm(c)).collect::<Vec<_>>().join(&SEP.to_string())
+                )
+            };
+            tx.execute(
+                "UPDATE messages SET is_read=?2, flagged=?3, importance=?4, categories=?5, cat_norm=?6, ver=?7 WHERE graph_id=?1",
+                params![s.graph_id, s.is_read as i64, s.flagged as i64, s.importance, cats, cat_norm, s.ver],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Zprávy z Outlooku, kterým chybí text (nejnovější první): (EntryID, StoreID).
+    pub fn local_missing_details(&self, limit: usize) -> Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT m.graph_id, COALESCE(f.store_id,'') FROM messages m LEFT JOIN folders f ON f.id=m.folder_id
+             WHERE m.body IS NULL AND (m.source='outlook' OR m.source LIKE 'pst:%')
+             ORDER BY m.received DESC LIMIT ?1",
+        )?;
+        let v = st
+            .query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+        Ok(v)
+    }
+
+    pub fn local_missing_details_count(&self) -> Result<i64> {
+        Ok(self.conn.query_row(
+            &format!("SELECT count(*) FROM messages WHERE body IS NULL AND {LOCAL_SQL}"),
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Doplní text zprávy z Outlooku, úplné adresáty a přílohy a znovu ji zaindexuje.
+    /// `recipients = None` ponechá adresáty beze změny (zprávu se nepodařilo načíst).
+    pub fn set_local_details(
+        &mut self,
+        graph_id: &str,
+        body: &str,
+        sender_email: Option<&str>,
+        recipients: Option<(&[Addr], &[Addr], &[Addr])>,
+        attachments: Option<&[AttachmentInfo]>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        type Row = (i64, String, String, String, String, String, String);
+        let row: Option<Row> = tx
+            .query_row(
+                "SELECT id, subject, from_name, from_addr, to_json, cc_json, bcc_json FROM messages WHERE graph_id=?1",
+                [graph_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .optional()?;
+        let Some((id, subject, from_name, from_addr, to_json, cc_json, bcc_json)) = row else {
+            return Ok(());
+        };
+        let from = Addr { name: from_name, addr: sender_email.map(|s| s.to_string()).unwrap_or(from_addr) };
+        let (to, cc, bcc): (Vec<Addr>, Vec<Addr>, Vec<Addr>) = match recipients {
+            Some((t, c, b)) => (t.to_vec(), c.to_vec(), b.to_vec()),
+            None => (
+                serde_json::from_str(&to_json).unwrap_or_default(),
+                serde_json::from_str(&cc_json).unwrap_or_default(),
+                serde_json::from_str(&bcc_json).unwrap_or_default(),
+            ),
+        };
+        let preview: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+        tx.execute(
+            "UPDATE messages SET body=?2, preview=?3, from_addr=?4, from_fold=?5, to_json=?6, cc_json=?7, bcc_json=?8,
+               to_fold=?9, cc_fold=?10, bcc_fold=?11 WHERE id=?1",
+            params![
+                id,
+                body,
+                preview,
+                from.addr,
+                fold(&from.text()),
+                addrs_json(&to),
+                addrs_json(&cc),
+                addrs_json(&bcc),
+                addrs_fold(&to),
+                addrs_fold(&cc),
+                addrs_fold(&bcc)
+            ],
+        )?;
+        if let Some(atts) = attachments {
+            tx.execute("DELETE FROM attachments WHERE message_id=?1", [id])?;
+            for a in atts {
+                tx.execute(
+                    "INSERT INTO attachments(message_id,name,name_fold,size,content_type) VALUES(?1,?2,?3,?4,?5)",
+                    params![id, a.name, fold(&a.name), a.size, a.content_type],
+                )?;
+            }
+            // příznak přílohy jen u skutečných příloh (ne u obrázků vložených do textu)
+            tx.execute("UPDATE messages SET has_att=?2 WHERE id=?1", params![id, !atts.is_empty() as i64])?;
+        }
+        let tmp = MessageIn { from, to, cc, bcc, ..Default::default() };
+        let people = Self::people_text(&tmp);
+        let mut h = DefaultHasher::new();
+        (&subject, &people, body).hash(&mut h);
+        tx.execute("UPDATE messages SET text_hash=?2 WHERE id=?1", params![id, h.finish() as i64])?;
+        Self::unindex(&tx, id)?;
+        Self::index(&tx, id, &subject, &people, body)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Odkaz na zprávu v Outlooku: (EntryID, StoreID, zdroj).
+    pub fn local_ref(&self, id: i64) -> Result<Option<(String, String, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT m.graph_id, COALESCE(f.store_id,''), m.source FROM messages m LEFT JOIN folders f ON f.id=m.folder_id
+                 WHERE m.id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
     }
 
     // ---------- hledání ----------

@@ -2,7 +2,7 @@
 name = "posta-core"
 version = "0.1.0"
 edition = "2021"
-description = "Jádro e-mailového klienta Even Better Mail: synchronizace s Microsoft 365, český index a hledání"
+description = "Jádro e-mailového klienta Even Better Mail: synchronizace s Microsoft 365 a Outlookem, český index a hledání"
 license = "UNLICENSED"
 publish = false
 
@@ -26,6 +26,7 @@ rand = "0.8"
 chrono = "0.4"
 url = "2"
 hex = "0.4"
+posta-outlook = { path = "../outlook" }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

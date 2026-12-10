@@ -14,8 +14,9 @@
              placeholder="Hledat v poště, např.  smlouva from:novak has:attachment   ( / )">
       <button id="helpBtn" class="ghost" title="Nápověda k hledání a klávesám (?)">?</button>
     </div>
+    <button id="composeBtn" class="hidden" title="Nová zpráva v Outlooku (c)">Nová zpráva</button>
     <button id="syncBtn" class="sync" title="Synchronizovat teď"></button>
-    <button id="settingsBtn" class="ghost" title="Nastavení účtu">Účet</button>
+    <button id="settingsBtn" class="ghost" title="Zdroj pošty a nastavení">Účet</button>
   </header>
 
   <div class="layout">
@@ -29,23 +30,61 @@
 
   <div class="overlay hidden" id="setup">
     <div class="card">
-      <h2>Připojení ke schránce Microsoft 365</h2>
-      <p class="muted">Zadejte dva identifikátory, které vám pošle správce Microsoft 365 kanceláře.
-        Přihlásíte se v prohlížeči obvyklým způsobem; aplikace heslo nevidí. Prototyp poštu jen čte.</p>
-      <label>ID aplikace (klienta)<input id="clientId" spellcheck="false" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
-      <label>ID adresáře (tenantu)<input id="tenantId" spellcheck="false" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
-      <div class="msg" id="setupMsg"></div>
-      <div class="buttons">
-        <button id="signInBtn" class="primary">Uložit a přihlásit se</button>
-        <button id="demoBtn">Vyzkoušet na ukázkových datech</button>
+      <h2>Odkud brát poštu</h2>
+
+      <div class="choice" id="choiceOutlook">
+        <h3>Outlook v tomto počítači</h3>
+        <p class="muted">Bez registrace a bez schvalování správcem. Aplikace čte poštu z klasického Outlooku,
+          který může běžet na pozadí; když neběží, spustí ho sama. Odpovědi a přeposlání otevírá v Outlooku.</p>
+        <details class="howto">
+          <summary>Jednorázové nastavení Outlooku</summary>
+          <ol>
+            <li>Spusťte klasický Outlook a přihlaste se ke své schránce.</li>
+            <li>Soubor → Nastavení účtu → Nastavení účtu… → vyberte účet → Změnit… a posuvník, za jak dlouhé
+              období se má pošta držet v počítači, nastavte na <b>Vše</b>. Jinak aplikace uvidí jen poslední
+              období (obvykle rok).</li>
+            <li>Starší archivy PST otevřete v Outlooku (Soubor → Otevřít a exportovat → Otevřít datový soubor
+              aplikace Outlook); aplikace je zahrne a najdete je i dotazem <code>in:pst</code>.</li>
+            <li>Outlook i tuto aplikaci spouštějte normálně, ne „jako správce“.</li>
+          </ol>
+        </details>
+        <div class="buttons"><button id="useOutlookBtn" class="primary">Připojit Outlook</button></div>
       </div>
+
+      <div class="choice" id="choiceM365">
+        <h3>Microsoft 365 (přihlášení)</h3>
+        <p class="muted">Vyžaduje registraci aplikace správcem Microsoft 365; funguje i na Androidu. Zadejte dva
+          identifikátory od správce. Přihlásíte se v prohlížeči obvyklým způsobem; aplikace heslo nevidí.</p>
+        <label>ID aplikace (klienta)<input id="clientId" spellcheck="false" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
+        <label>ID adresáře (tenantu)<input id="tenantId" spellcheck="false" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
+        <div class="buttons"><button id="signInBtn">Uložit a přihlásit se</button></div>
+      </div>
+
+      <div class="msg" id="setupMsg"></div>
       <div class="buttons secondary" id="accountButtons">
+        <button id="demoBtn">Vyzkoušet na ukázkových datech</button>
         <button id="leaveDemoBtn">Ukončit ukázku</button>
         <button id="signOutBtn">Odhlásit se</button>
         <button id="wipeBtn" class="danger">Smazat místní data</button>
+        <button id="diagBtn" class="ghost">Diagnostika</button>
         <button id="closeSetupBtn" class="ghost">Zavřít</button>
       </div>
       <p class="muted small" id="accountInfo"></p>
+    </div>
+  </div>
+
+  <div class="overlay hidden" id="diag">
+    <div class="card wide">
+      <h2>Diagnostika</h2>
+      <p class="muted">Když něco nefunguje, zkopírujte tento přehled a pošlete ho. Neobsahuje texty zpráv ani hesla;
+        mohou v něm být názvy složek a cesty k souborům Outlooku.</p>
+      <textarea id="diagText" readonly spellcheck="false"></textarea>
+      <div class="msg" id="diagMsg"></div>
+      <div class="buttons">
+        <button id="copyDiagBtn" class="primary">Kopírovat</button>
+        <button id="refreshDiagBtn">Obnovit</button>
+        <button id="closeDiagBtn" class="ghost">Zavřít</button>
+      </div>
     </div>
   </div>
 
@@ -59,7 +98,7 @@
         <tr><td>to: / komu:, cc:</td><td><code>to:soud</code></td><td>adresát, kopie</td></tr>
         <tr><td>subject: / předmět:</td><td><code>subject:(výzva úhrada)</code></td><td>slova v předmětu</td></tr>
         <tr><td>label: / štítek:</td><td><code>label:"Čeká na odpověď"</code></td><td>kategorie Outlooku (i vnořené)</td></tr>
-        <tr><td>in: / ve:</td><td><code>in:archive</code>, <code>in:sent</code>, <code>in:soud</code></td><td>složka; <code>in:anywhere</code> = včetně koše</td></tr>
+        <tr><td>in: / ve:</td><td><code>in:archive</code>, <code>in:sent</code>, <code>in:soud</code>, <code>in:pst</code></td><td>složka; <code>in:pst</code> = archivy PST; <code>in:anywhere</code> = včetně koše</td></tr>
         <tr><td>is:</td><td><code>is:unread</code>, <code>is:starred</code></td><td>nepřečtené, s příznakem</td></tr>
         <tr><td>has: / filename:</td><td><code>has:attachment filename:pdf</code></td><td>přílohy a jejich názvy</td></tr>
         <tr><td>after: / before:</td><td><code>after:2026/01/01</code>, <code>po:1.1.2026</code></td><td>datum</td></tr>
@@ -72,6 +111,9 @@
       <table>
         <tr><td><kbd>/</kbd></td><td>hledat</td><td><kbd>j</kbd> / <kbd>k</kbd></td><td>další / předchozí</td></tr>
         <tr><td><kbd>Enter</kbd></td><td>otevřít</td><td><kbd>u</kbd></td><td>zpět na seznam</td></tr>
+        <tr><td><kbd>r</kbd></td><td>odpovědět v Outlooku</td><td><kbd>a</kbd></td><td>odpovědět všem v Outlooku</td></tr>
+        <tr><td><kbd>f</kbd></td><td>přeposlat v Outlooku</td><td><kbd>c</kbd></td><td>nová zpráva v Outlooku</td></tr>
+        <tr><td><kbd>Shift</kbd> + <kbd>O</kbd></td><td>otevřít v Outlooku</td><td></td><td></td></tr>
         <tr><td><kbd>g</kbd> <kbd>i</kbd></td><td>Doručená pošta</td><td><kbd>g</kbd> <kbd>s</kbd></td><td>s příznakem</td></tr>
         <tr><td><kbd>g</kbd> <kbd>t</kbd></td><td>Odeslaná pošta</td><td><kbd>g</kbd> <kbd>a</kbd></td><td>všechna pošta</td></tr>
         <tr><td><kbd>Esc</kbd></td><td>zavřít / opustit hledání</td><td><kbd>?</kbd></td><td>tato nápověda</td></tr>

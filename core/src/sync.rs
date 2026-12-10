@@ -22,7 +22,7 @@ pub struct Progress {
 
 pub const WELL_KNOWN: [&str; 7] = ["inbox", "archive", "sentitems", "drafts", "deleteditems", "junkemail", "outbox"];
 
-fn update(p: &Arc<Mutex<Progress>>, f: impl FnOnce(&mut Progress)) {
+pub(crate) fn update(p: &Arc<Mutex<Progress>>, f: impl FnOnce(&mut Progress)) {
     if let Ok(mut g) = p.lock() {
         f(&mut g);
     }

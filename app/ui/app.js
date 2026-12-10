@@ -87,10 +87,16 @@ async function refreshStatus() {
   return S.status;
 }
 
+function canOutlook() {
+  const s = S.status;
+  return !!(s && s.outlook_available && s.connected && !s.demo);
+}
+
 function renderSync() {
   const el = $("syncBtn");
   const s = S.status;
   el.classList.remove("run", "err");
+  $("composeBtn").classList.toggle("hidden", !canOutlook());
   if (!s) { el.textContent = ""; return; }
   if (s.demo) { el.textContent = "Ukázková schránka"; return; }
   const p = s.progress || {};
@@ -102,12 +108,12 @@ function renderSync() {
   } else if (p.error) {
     el.classList.add("err");
     el.textContent = "Synchronizace selhala – podrobnosti";
-    el.title = p.error;
+    el.title = `${p.error}\n(klikněte pro diagnostiku)`;
   } else if (p.last_sync) {
     el.textContent = `Aktualizováno ${fmtDate(p.last_sync)} · ${plural(s.message_count, ["zpráva", "zprávy", "zpráv"])}`;
     el.title = "Synchronizovat teď";
   } else {
-    el.textContent = s.signed_in ? "Připraveno k synchronizaci" : "";
+    el.textContent = s.connected ? "Připraveno k synchronizaci" : "";
   }
 }
 
@@ -158,9 +164,22 @@ async function renderSide() {
   }
   const other = folders.filter((f) => !f.well_known);
   if (other.length) {
-    html += `<h4>Složky</h4>`;
+    // strom složek: doplnit chybějící nadřazené úrovně (např. název archivu PST)
+    const wkPaths = new Set(folders.filter((f) => f.well_known).map((f) => f.path));
+    const nodes = new Map(other.map((f) => [f.path, f]));
     for (const f of other) {
-      const depth = (f.path.match(/\//g) || []).length;
+      const parts = f.path.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        const p = parts.slice(0, i).join("/");
+        if (!nodes.has(p) && !wkPaths.has(p)) nodes.set(p, { name: parts[i - 1], path: p, unread: 0 });
+      }
+    }
+    const list = [...nodes.values()].sort((a, b) => (fold(a.path) < fold(b.path) ? -1 : 1));
+    html += `<h4>Složky</h4>`;
+    for (const f of list) {
+      const parts = f.path.split("/");
+      let depth = 0;
+      for (let i = 1; i < parts.length; i++) if (nodes.has(parts.slice(0, i).join("/"))) depth++;
       const n = f.unread ? `<span class="n">${f.unread}</span>` : "";
       html += `<div class="nav" style="padding-left:${10 + depth * 12}px" data-q="${esc("in:" + quoteValue(f.path))}" title="${esc(f.path)}"><span>${esc(f.name)}</span>${n}</div>`;
     }
@@ -296,22 +315,60 @@ async function openMessage(id) {
   const atts = m.attachments.length
     ? `<div class="msg-atts">${m.attachments.map((a) => `<span>📎 ${esc(a.name)}</span>`).join("")}</div>`
     : m.has_att ? `<div class="msg-atts"><span class="muted">Příloha (název se načte při synchronizaci)</span></div>` : "";
-  const outlook = m.web_link ? `<button id="olBtn">Otevřít v Outlooku na webu</button>` : "";
-  const html = m.source === "m365" ? `<button id="htmlBtn">Původní podoba</button>` : "";
+  const acts = [];
+  if (m.source !== "demo" && canOutlook()) {
+    acts.push(`<button data-act="reply" class="primary">Odpovědět</button>`);
+    acts.push(`<button data-act="replyAll">Odpovědět všem</button>`);
+    acts.push(`<button data-act="forward">Přeposlat</button>`);
+    acts.push(`<button data-act="open">Otevřít v Outlooku</button>`);
+  } else if (m.source !== "demo" && m.web_link) {
+    acts.push(`<button data-act="open">Otevřít v Outlooku na webu</button>`);
+  }
+  if (m.source !== "demo") acts.push(`<button id="htmlBtn">Původní podoba</button>`);
+  acts.push(`<button id="threadBtn">Celá konverzace</button>`);
   $("reader").innerHTML = `
     <div class="msg-head">
       <h1>${hl(m.subject || "(bez předmětu)", S.highlight)}</h1>
       <div>${chips}</div>
       <div class="msg-meta">${meta.map(([k, v]) => `<span class="k">${k}</span><span>${esc(v)}</span>`).join("")}</div>
     </div>
-    <div class="msg-actions">${html}<button id="threadBtn">Celá konverzace</button>${outlook}</div>
+    <div class="msg-actions">${acts.join("")}</div>
+    <div id="actMsg"></div>
     ${atts}
     <div id="msgBody" class="msg-body">${hl(m.body, S.highlight)}</div>`;
   const hb = $("htmlBtn");
   if (hb) hb.onclick = () => showHtml(m.id);
-  const ob = $("olBtn");
-  if (ob) ob.onclick = () => invoke("open_in_outlook", { url: m.web_link }).catch((e) => alertInList(String(e)));
+  for (const b of document.querySelectorAll(".msg-actions [data-act]")) {
+    b.onclick = () => outlookAction(m.id, b.dataset.act);
+  }
   $("threadBtn").onclick = () => showThread(m.id);
+}
+
+function actNote(text, isErr) {
+  const el = $("actMsg");
+  if (!el) { if (text) alertInList(text); return; }
+  el.innerHTML = text ? `<div class="note ${isErr ? "err" : ""}">${esc(text)}</div>` : "";
+}
+
+async function outlookAction(id, action) {
+  if (id == null) return;
+  const labels = { open: "Otevírám zprávu v Outlooku…", reply: "Otevírám odpověď v Outlooku…", replyAll: "Otevírám odpověď všem v Outlooku…", forward: "Otevírám přeposlání v Outlooku…" };
+  actNote(labels[action] || "");
+  try {
+    const note = await invoke("outlook_action", { id, action });
+    actNote(note || "");
+  } catch (e) {
+    actNote(String(e), true);
+  }
+}
+
+async function composeNew() {
+  if (!canOutlook()) return;
+  try {
+    await invoke("outlook_new_message");
+  } catch (e) {
+    alertInList(String(e));
+  }
 }
 
 async function showHtml(id) {
@@ -331,7 +388,7 @@ async function showHtml(id) {
   frame.setAttribute("referrerpolicy", "no-referrer");
   frame.srcdoc = doc;
   body.classList.remove("msg-body");
-  body.innerHTML = `<div class="note">Obrázky z internetu a skripty jsou blokované; odkazy otevřete v Outlooku na webu.</div>`;
+  body.innerHTML = `<div class="note">Obrázky z internetu a skripty jsou blokované; odkazy otevřete v Outlooku.</div>`;
   body.appendChild(frame);
 }
 
@@ -357,11 +414,12 @@ async function showThread(id) {
 // ---------- klávesnice ----------
 
 document.addEventListener("keydown", (e) => {
-  const overlayOpen = !$("setup").classList.contains("hidden") || !$("help").classList.contains("hidden");
+  const overlayOpen = ["setup", "help", "diag"].some((id) => !$(id).classList.contains("hidden"));
   if (overlayOpen) {
     if (e.key === "Escape") {
+      if (!$("diag").classList.contains("hidden")) { $("diag").classList.add("hidden"); return; }
       $("help").classList.add("hidden");
-      if (S.status && (S.status.signed_in || S.status.demo)) $("setup").classList.add("hidden");
+      if (S.status && S.status.connected) $("setup").classList.add("hidden");
     }
     return;
   }
@@ -381,6 +439,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const openId = S.openId != null ? S.openId : S.sel >= 0 && S.results[S.sel] ? S.results[S.sel].id : null;
   if (S.gPending) {
     S.gPending = false;
     const map = { i: "in:inbox", s: "is:starred", t: "in:sent", a: "" };
@@ -398,6 +457,11 @@ document.addEventListener("keydown", (e) => {
     case "Enter": case "o": if (S.sel >= 0) openMessage(S.results[S.sel].id); break;
     case "u": $("reader").innerHTML = `<div class="empty">Vyberte zprávu (klávesy j / k, Enter).</div>`; S.openId = null; break;
     case "?": $("help").classList.remove("hidden"); break;
+    case "r": if (canOutlook()) outlookAction(openId, "reply"); break;
+    case "a": if (canOutlook()) outlookAction(openId, "replyAll"); break;
+    case "f": if (canOutlook()) outlookAction(openId, "forward"); break;
+    case "c": composeNew(); break;
+    case "O": outlookAction(openId, "open"); break;
     case "g": S.gPending = true; setTimeout(() => (S.gPending = false), 1200); break;
     case "Escape": $("q").value = ""; runSearch("in:inbox", false); break;
   }
@@ -415,11 +479,18 @@ function showSetup(message, isErr) {
   const s = S.status || {};
   $("tenantId").value = s.tenant_id || "";
   $("clientId").value = s.client_id || "";
+  $("choiceOutlook").classList.toggle("hidden", !s.outlook_available);
+  $("choiceOutlook").classList.toggle("current", s.connected && s.source === "outlook");
+  $("choiceM365").classList.toggle("current", s.connected && s.source === "m365");
+  $("useOutlookBtn").textContent = s.connected && s.source === "outlook" ? "Znovu připojit Outlook" : "Připojit Outlook";
   $("leaveDemoBtn").classList.toggle("hidden", !s.demo);
-  $("signOutBtn").classList.toggle("hidden", !s.signed_in);
+  $("demoBtn").classList.toggle("hidden", !!s.demo);
+  const out = s.connected && !s.demo && (s.source === "outlook" || s.signed_in);
+  $("signOutBtn").classList.toggle("hidden", !out);
+  $("signOutBtn").textContent = s.source === "outlook" ? "Odpojit Outlook" : "Odhlásit se";
   $("wipeBtn").classList.toggle("hidden", !(s.message_count > 0 && !s.demo) && !s.db_error);
-  $("closeSetupBtn").classList.toggle("hidden", !(s.signed_in || s.demo));
-  $("accountInfo").textContent = s.account ? `Účet: ${s.account}` : "";
+  $("closeSetupBtn").classList.toggle("hidden", !s.connected);
+  $("accountInfo").textContent = s.account && s.connected ? `Připojeno: ${s.account}` : "";
   setupMsg(message || (s.db_error ? `Místní data nelze otevřít: ${s.db_error}` : ""), isErr || !!s.db_error);
   $("setup").classList.remove("hidden");
 }
@@ -469,6 +540,22 @@ $("signInBtn").onclick = async () => {
   syncNow();
 };
 
+$("useOutlookBtn").onclick = async () => {
+  const btn = $("useOutlookBtn");
+  btn.disabled = true;
+  setupMsg("Připojuji se k Outlooku… Pokud se Outlook teprve spouští, může to chvíli trvat.");
+  try {
+    await invoke("use_outlook");
+  } catch (e) {
+    btn.disabled = false;
+    setupMsg(String(e), true);
+    return;
+  }
+  btn.disabled = false;
+  await afterLogin();
+  syncNow();
+};
+
 $("demoBtn").onclick = async () => {
   try {
     await invoke("use_demo");
@@ -482,14 +569,15 @@ $("demoBtn").onclick = async () => {
 $("leaveDemoBtn").onclick = async () => {
   await invoke("leave_demo").catch(() => {});
   await refreshStatus();
-  if (S.status.signed_in) await afterLogin();
+  if (S.status.connected) await afterLogin();
   else showSetup();
 };
 
 $("signOutBtn").onclick = async () => {
+  const wasOutlook = S.status && S.status.source === "outlook";
   await invoke("sign_out").catch(() => {});
   await refreshStatus();
-  showSetup("Odhlášeno. Místní data zůstala uložena (šifrovaně).");
+  showSetup(wasOutlook ? "Outlook je odpojený. Místní data zůstala uložena (šifrovaně)." : "Odhlášeno. Místní data zůstala uložena (šifrovaně).");
 };
 
 let wipeArmed = false;
@@ -512,14 +600,47 @@ $("wipeBtn").onclick = async () => {
   $("rows").innerHTML = "";
   $("side").innerHTML = "";
   $("reader").innerHTML = "";
-  showSetup("Místní data byla smazána. Pošta v Microsoft 365 zůstala beze změny.");
+  showSetup("Místní data byla smazána. Pošta v Outlooku a v Microsoft 365 zůstala beze změny.");
 };
 
 $("closeSetupBtn").onclick = () => $("setup").classList.add("hidden");
+
+async function openDiag() {
+  $("diag").classList.remove("hidden");
+  $("diagMsg").textContent = "";
+  $("diagText").value = "Načítám…";
+  try {
+    $("diagText").value = await invoke("diagnostics");
+  } catch (e) {
+    $("diagText").value = String(e);
+  }
+}
+
+$("diagBtn").onclick = () => openDiag();
+$("refreshDiagBtn").onclick = () => openDiag();
+$("closeDiagBtn").onclick = () => $("diag").classList.add("hidden");
+$("copyDiagBtn").onclick = async () => {
+  const t = $("diagText");
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(t.value);
+    ok = true;
+  } catch (e) {
+    t.focus();
+    t.select();
+    ok = document.execCommand("copy");
+  }
+  $("diagMsg").textContent = ok ? "Zkopírováno do schránky." : "Kopírování se nezdařilo – označte text a stiskněte Ctrl+C.";
+};
+$("composeBtn").onclick = () => composeNew();
 $("settingsBtn").onclick = async () => { await refreshStatus(); showSetup(); };
 $("helpBtn").onclick = () => $("help").classList.remove("hidden");
 $("closeHelpBtn").onclick = () => $("help").classList.add("hidden");
-$("syncBtn").onclick = () => syncNow();
+$("syncBtn").onclick = () => {
+  const p = S.status && S.status.progress;
+  if (p && p.error && !p.running) openDiag();
+  else syncNow();
+};
 
 // ---------- start a pravidelná obnova ----------
 
@@ -539,7 +660,7 @@ async function tick() {
     }
   }
   const now = Date.now();
-  if (s.signed_in && !s.demo && !running && now - lastAutoSync > 3 * 60 * 1000) {
+  if (s.connected && !s.demo && !running && now - lastAutoSync > 3 * 60 * 1000) {
     lastAutoSync = now;
     invoke("start_sync").catch(() => {});
   }
@@ -548,7 +669,7 @@ async function tick() {
 
 async function boot() {
   const s = await refreshStatus();
-  if (!s || s.db_error || (!s.demo && !s.signed_in)) {
+  if (!s || s.db_error || !s.connected) {
     showSetup();
   } else {
     await renderSide();
